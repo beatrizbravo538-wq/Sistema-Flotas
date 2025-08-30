@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <base target="_top">
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Quick Start - Leaflet</title>
+    <link rel="shortcut icon" type="image/x-icon" href="docs/images/favicon.ico" />
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+    <script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
+    <script src="qrc:///qtwebchannel/qwebchannel.js"></script>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet-routing-machine/dist/leaflet-routing-machine.css" />
+    <script src="https://unpkg.com/leaflet-routing-machine/dist/leaflet-routing-machine.js"></script>
+    <style>
+        html, body {
+            height: 100%;
+            margin: 0;
+        }
+        .leaflet-container {
+            height: 100%;
+            width: 100%;
+        }
+        #map {
+            height: 100%;
+            width: 100%;
+        }
+    </style> 
+</head>
+<body>
+<div id="map" style="width: 800px; height: 600px;"></div>
+<script>
+    const channel = new QWebChannel(qt.webChannelTransport, function (channel) {
+        window.pyqt = channel.objects.pyqt;
+    });
+
+    const map = L.map('map').setView([-12.104158, -76.962142], 16);
+
+    const tiles = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        maxZoom: 19,
+        attribution: '&copy; <a href="http://www.openstreetmap.org/copyright">OpenStreetMap</a>'
+    }).addTo(map);
+
+    let startPoint = L.latLng(-12.104158, -76.962142); // Initial start point
+    let endPoint = L.latLng(-12.104158, -76.962142);   // Initial end point
+    let startPointSet = false; // Initialize the variable to track if the start point has been set
+
+    // Define custom icons for start (blue) and end (red) points
+    const startIcon = L.icon({
+        iconUrl: 'https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/marker-icon-blue.png', // Blue marker icon URL
+        shadowUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.7.1/images/marker-shadow.png',
+        iconSize: [25, 41], // Size of the icon
+        iconAnchor: [12, 41], // Point of the icon which will correspond to marker's location
+        popupAnchor: [1, -34], // Point from which the popup should open relative to the iconAnchor
+        shadowSize: [41, 41]  // Size of the shadow
+    });
+
+    const endIcon = L.icon({
+        iconUrl: 'https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/marker-icon-red.png', // Red marker icon URL
+        shadowUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.7.1/images/marker-shadow.png',
+        iconSize: [25, 41],
+        iconAnchor: [12, 41],
+        popupAnchor: [1, -34],
+        shadowSize: [41, 41]
+    });
+
+    const routingControl = L.Routing.control({
+        waypoints: [startPoint, endPoint],
+        routeWhileDragging: true,
+        router: L.Routing.osrmv1({
+            serviceUrl: 'http://router.project-osrm.org/route/v1'
+        }),
+        createMarker: function(i, waypoint, n) {
+            const isStartPoint = i === 0; // Check if it's the start point
+            const icon = isStartPoint ? startIcon : endIcon; // Choose the appropriate icon
+            const popupContent = isStartPoint ? 'Start Point' : 'Destination Point'; // Set the popup content
+
+            // Create marker with always visible popup
+            const marker = L.marker(waypoint.latLng, {
+                draggable: true,
+                icon: icon // Use the custom icon
+            }).addTo(map);
+
+            // Create and bind popup without autoClose
+            const popup = L.popup({ autoClose: false, closeOnClick: false })
+                .setContent(popupContent);
+            marker.bindPopup(popup).openPopup();
+
+            // Update coordinates when dragging ends
+            marker.on('dragend', function(e) {
+                const latLng = e.target.getLatLng();
+                if (isStartPoint) {
+                    startPoint = latLng;
+                    sendLatLngToPython(latLng, 'start');
+                } else {
+                    endPoint = latLng;
+                    sendLatLngToPython(latLng, 'end');
+                }
+                updateRoute();
+                marker.openPopup(); // Ensure the popup stays open after dragging
+            });
+
+            return marker;
+        }
+    }).addTo(map);
+
+    routingControl.on('routesfound', function(e) {
+        const route = e.routes[0];  // Get the first route
+        const distance = route.summary.totalDistance;  // Distance in meters
+        const duration = route.summary.totalTime;  // Time in seconds
+
+        // Send the distance and time to Python via WebChannel
+        if (window.pyqt) {
+            window.pyqt.updateRouteDetails(distance, duration);
+        }
+    });
+
+
+    function setStartPoint(latlng) {
+        startPoint = latlng;
+        startPointSet = true; // Mark that the start point has been set
+        updateRoute();
+        sendLatLngToPython(latlng, 'start');
+    }
+
+    function setEndPoint(latlng) {
+        endPoint = latlng;
+        updateRoute();
+        sendLatLngToPython(latlng, 'end');
+    }
+
+    function updateRoute() {
+        routingControl.setWaypoints([startPoint, endPoint]);
+    }
+
+    function sendLatLngToPython(latlng, pointType) {
+        // Send latitude and longitude to Python
+        if (window.pyqt) {
+            window.pyqt.sendLatLng(latlng.lat, latlng.lng, pointType);
+        }
+    }
+
+    map.on('click', function (e) {
+        if (!startPointSet) {
+            setStartPoint(e.latlng);
+        } else {
+            setEndPoint(e.latlng);
+        }
+    });
+   
+    // ---------------- reverse geocoding - from coordinates to street names ---------------------------------------------------
+    // Function to call Nominatim API for reverse geocoding
+    function reverseGeocode(latlng, pointType) {
+        const url = `https://nominatim.openstreetmap.org/reverse?format=json&lat=${latlng.lat}&lon=${latlng.lng}`;
+
+        $.getJSON(url, function(data) {
+            const address = data.address || {}; // Extract detailed address components
+            updateLabelsInPython(
+                latlng.lat, latlng.lng, 
+                address.road || '',
+                address.suburb || '',
+                address.city || '',
+                address.state || '',
+                address.postcode || '',
+                address.country || '',
+                pointType
+            ); // Send both coordinates and address components to Python
+        }).fail(function() {
+            updateLabelsInPython(
+                latlng.lat, latlng.lng, 
+                '', '', '', '', '', '', 
+                pointType
+            ); // Fallback with empty address components on error
+        });
+    }
+
+    // Modify sendLatLngToPython function to call reverseGeocode
+    function sendLatLngToPython(latlng, pointType) {
+        reverseGeocode(latlng, pointType); // Reverse geocode the coordinates
+    }
+
+    // Function to update labels in Python with address details
+    function updateLabelsInPython(lat, lng, road, suburb, city, state, postcode, country, pointType) {
+        if (window.pyqt) {
+            window.pyqt.updateLabelsWithAddress(lat, lng, road, suburb, city, state, postcode, country, pointType);
+        }
+    }
+
+</script>
+</body>
+</html>
